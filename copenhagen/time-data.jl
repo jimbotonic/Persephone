@@ -1,6 +1,6 @@
 #
 # Persephone: Epidemics Spread in Hierarchical Network Models
-# Copyright (C) 2020  Jimmy Dubuisson <jimmy.dubuisson@gmail.com>
+# Copyright (C) 2020-2026  Jimmy Dubuisson <jimmy.dubuisson@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -12,162 +12,84 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
-
-using LightGraphs, Pandas, Plots, GraphPlot, Compose, Cairo, Fontconfig, Measures, Printf, Colors
-
-using Adjacently.util
-using Adjacently.io
-using Adjacently.pr
-using Adjacently.graph
-
-include("./utils.jl")
-
-##########
-# simulation variables
-##########
-
-# whole period Copenhagen graph
-NV = 692
-NE = 79530
-
-# 
-# Reproduction number	 R0 	2.4
-# Incubation period (days)	 τincubation 	5.1
-# Infectious period (days)	 τinfectious 	3.3
-
-# run 1: (20, 100, 0.8, 1:10 infected)
-# run 2: (1469, 950, 0.4, 1:10 infected)
-# run 3: (1469, 950, 0.4, highest PR infected)
-# incubation period (5 min bins)
-E_t = 1469
-# infectious period (5 min bins)
-I_t = 950
-# probability of getting infected in 1 interaction (5 min bin)
-P_i = 0.4
-
-EPS = 1e-8
-
-# S,E,I,R
-VCOLOR = [colorant"blue" colorant"orange" colorant"red" colorant"grey"]
-
-# save anim
-SAVE_ANIM = false
-
-N_BINS = 8000
-
-##########
-# initializations
-##########
-
-@info("loading bt-detected-internal-notime")
-g_all = SimpleGraph{UInt32}()
-oni = load_adjacency_list_from_csv(UInt32, g_all, "./data/bt-detected-internal-notime.csv")
-# write_mgs3_graph(g_all, "bt-detected-internal-notime")
-
-# initialize stat
-stat = Stat(NV,0,0,0)
-
-# initalize vstats
-vstats = Dict{UInt32,VState}()
-for v in 1:NV
-	vstats[convert(UInt32,v)] = VState(S::Status,0)
-end
-
-# compute pagerank
-P = get_sparse_P_matrix(g_all)
-pr = zeros(Float64,NV)
-pr = PR(P, epsilon=EPS)
-
-# id: 251
-val_pr_max, ind_pr_max = findmax(pr)
-@info("PR max: ", val_pr_max, ind_pr_max)
-
-# infect highest PR node
-vstats[convert(UInt32,ind_pr_max)].status = I::Status
-s2e(stat)
-e2i(stat)
-
-# infect 10 nodes
-#for j in 1:10
-#	vstats[convert(UInt32,j)].status = I::Status
-#	s2e(stat)
-#	e2i(stat)
-#end
-
-# set spring layout
-l_x, l_y = spring_layout(g_all; C=80)
-
-g_base = SimpleGraph{UInt32}()
-add_vertices!(g_base,NV)
-
-# time varies fom 0s to 2418900s to 300s increments (5 min) -> 8063 periods
-# 692 vs / 79530 edges
-# CSV file headers: source, target, time
-@info("loading bt-detected-internal")
-es = Pandas.read_csv("./data/bt-detected-internal.csv")
-
-#if SAVE_ANIM
-#    anim = Animation()
-#end
-
-## load edge time bins
-#ebins = Dict{Int,Array{UInt32,2}}()
+# SEIR epidemics on the Copenhagen Bluetooth contacts.
 #
-#@info("loading time bin edges")
-#for i in 0:(N_BINS - 1)
-#    ebins[i] = get_bin_edges(es, i)
-#end
+# Run from the repository root:
+#     julia --project=. copenhagen/time-data.jl [rssi_min]
+#
+# Two scenarios, each N_RUNS seeded runs over the whole 28-day window:
+#   - random: one seed drawn uniformly from the cohort in each run;
+#   - pagerank: the person with the highest PageRank of the whole-period graph
+#     (as in the 2020 run 3). This uses future contacts; see pagerank_scores.
+#
 
-SA = zeros(Int, N_BINS)
-EA = zeros(Int, N_BINS)
-IA = zeros(Int, N_BINS)
-RA = zeros(Int, N_BINS)
+using LightGraphs, Plots, Printf, Statistics
+
+include(joinpath(@__DIR__, "data.jl"))
+include(joinpath(@__DIR__, "seir.jl"))
 
 ##########
-# simulation
+# parameters
 ##########
 
-for i in 0:(N_BINS - 1)
-    # create temporal graph of current interactions
-    bin_edges = get_bin_edges(UInt32,es,i)
-    g = get_temporal_graph(UInt32,NV,oni,bin_edges) 
+# The 2020 values. Incubation 5.1 days and infectious period 3.3 days, in 5-minute bins.
+# P_I is a per-detection probability: it is not calibrated to any reproduction number.
+const LATENT_BINS = 1469
+const INFECTIOUS_BINS = 950
+const P_I = 0.4
 
-    #if SAVE_ANIM
-    #	# enum are 0-based!?
-    #	# membership = [Int(vstats[v].status)+1 for v in 1:NV]
-    #	membership = [Int(vstats[v].status) for v in 1:NV]
-    #	# membership color
-    #	nodefillc = VCOLOR[membership]
+const N_RUNS = 100
+const RNG_SEED = 20200401
+const OUT_DIR = joinpath(@__DIR__, "out")
 
-    #	p = gplot(g_base, l_x, l_y, nodefillc=nodefillc)
-    #	output = compose(p)
-    #
-    #	j = length(anim.frames) + 1
-    #	tmpfilename = joinpath(anim.dir, @sprintf("%06d.png", j))
-    #	Compose.draw(PNG(tmpfilename), output)
-    #	push!(anim.frames, tmpfilename)
-    #end
-    
-    SA[i+1] = stat.ns
-    EA[i+1] = stat.ne
-    IA[i+1] = stat.ni
-    RA[i+1] = stat.nr
+# S, E, I, R
+const COLORS = [:blue :orange :red :grey]
 
-    # spread infection
-    spread(g,i,vstats,stat,e_t=E_t,p_i=P_i,i_t=I_t)
+##########
+# runs
+##########
 
-    # garbage collect
-    if i % 100 == 0
-    	GC.gc()
-    end
+function summarize(name, runs, n)
+	sizes = attack_size.(runs)
+	q = quantile(sizes, [0.1, 0.5, 0.9])
+	@printf("%-9s attack size: median %d (10%%-90%%: %d-%d) of %d; large outbreaks (>10%%): %d/%d\n",
+		name, q[2], q[1], q[3], n, count(>(0.1n), sizes), length(runs))
 end
 
-#if SAVE_ANIM
-#	gif(anim, "./plots/animation.gif", fps = 10)
-#end
+function plot_runs(runs, title, path)
+	t = (0:size(runs[1].counts, 1)-1) .* BIN_SECONDS ./ 86400
+	p = plot(title=title, xlabel="Day", ylabel="# people", legend=:right)
+	for (j, lab) in enumerate(["S", "E", "I", "R"])
+		m = reduce(hcat, [r.counts[:, j] for r in runs])
+		lo = [quantile(row, 0.1) for row in eachrow(m)]
+		hi = [quantile(row, 0.9) for row in eachrow(m)]
+		md = [median(row) for row in eachrow(m)]
+		plot!(p, t, md, ribbon=(md .- lo, hi .- md), fillalpha=0.2, label=lab, color=COLORS[j])
+	end
+	savefig(p, path)
+end
 
-Plots.plot(title = "SEIR Simulation", xlabel = "Time", ylabel = "# individuals")
-Plots.plot([SA EA IA RA], label = ["S" "E" "I" "R"], linecolor = VCOLOR)
+function main(rssi_min)
+	mkpath(OUT_DIR)
+	cs = load_contacts(rssi_min=rssi_min)
+	n = n_people(cs)
+	tag = rssi_min === nothing ? "all" : "rssi$(-rssi_min)"
+	@info "Loaded" people=n detections=n_contacts(cs) bins=cs.n_bins rssi_min
 
-png("./plots/time-series.png")
+	prm = SEIRParams(LATENT_BINS, INFECTIOUS_BINS, P_I)
 
+	pr = pagerank_scores(static_graph(load_contacts()))   # unfiltered graph, same cohort
+	top = argmax(pr)
+	@info "Highest PageRank" vertex=top raw_id=cs.raw_ids[top] score=pr[top]
+
+	random_runs = simulate_ensemble(cs, prm, N_RUNS; seed=RNG_SEED)
+	pr_runs = simulate_ensemble(cs, prm, N_RUNS; seed=RNG_SEED, fixed_seeds=[top])
+	summarize("random", random_runs, n)
+	summarize("pagerank", pr_runs, n)
+
+	plot_runs(random_runs, "SEIR, random seed ($tag)", joinpath(OUT_DIR, "seir_random_$tag.png"))
+	plot_runs(pr_runs, "SEIR, highest-PageRank seed ($tag)", joinpath(OUT_DIR, "seir_pagerank_$tag.png"))
+	println("plots in ", OUT_DIR)
+end
+
+main(isempty(ARGS) ? nothing : parse(Int, ARGS[1]))

@@ -1,6 +1,6 @@
 #
 # Persephone: Epidemics Spread in Hierarchical Network Models
-# Copyright (C) 2020  Jimmy Dubuisson <jimmy.dubuisson@gmail.com>
+# Copyright (C) 2020-2026  Jimmy Dubuisson <jimmy.dubuisson@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -12,55 +12,45 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
+# Clusters of the contact graph: MCL on the whole-period graph, then MCL and
+# hierarchical clustering on the contact counts of the first WINDOW_BINS bins.
+#
+# Run from the repository root:
+#     julia --project=. copenhagen/clusters.jl
+#
+# Vertex v is study ID cs.raw_ids[v]. The MATLAB tables in clusters/ are indexed by
+# study ID, not by vertex number.
+#
 
-using LightGraphs, Clustering
+using LightGraphs, Clustering, SparseArrays
+using Adjacently.Graph: get_sparse_adj_matrix
 
-using Adjacently.io
-using Adjacently.graph
+include(joinpath(@__DIR__, "data.jl"))
 
-include("./utils.jl")
+const WINDOW_BINS = 100   # bins 0..99, i.e. the first 8h20
 
-# Documentation
-# https://juliastats.org/Clustering.jl/stable/hclust.html
+cs = load_contacts()
+g = static_graph(cs)
 
-##########
-# simulation variables
-##########
-
-# whole period Copenhagen graph
-NV = convert(UInt32, 692)
-NE = 79530
-
-
-@info("loading bt-detected-internal-notime")
-g_all = SimpleGraph{UInt32}()
-oni = load_adjacency_list_from_csv(UInt32, g_all, "./data/bt-detected-internal-notime.csv")
-# write_mgs3_graph(g_all, "bt-detected-internal-notime")
-
-A = get_sparse_adj_matrix(g_all) 
+A = Matrix(get_sparse_adj_matrix(g))
 mres = mcl(A)
+@info "MCL, whole-period graph" clusters=length(mres.counts) sizes=sort(mres.counts, rev=true)
 
-# 3 clusters
-@info("MCL A: # clusters ", length(mres.counts))
-@info("Counts: ", mres.counts)
-@info("Assignements: ", mres.assignments)
+W = Matrix(contact_matrix(cs; bins=0:(WINDOW_BINS-1)))
+active = findall(>(0), vec(sum(W, dims=2)))
+Wa = W[active, active]
+@info "Window" bins=WINDOW_BINS active_people=length(active) detections=Int(sum(Wa) / 2)
 
-# time varies fom 0s to 2418900s to 300s increments (5 min) -> 8063 periods
-# 692 vs / 79530 edges
-# CSV file headers: source, target, time
-@info("loading bt-detected-internal")
-es = Pandas.read_csv("./data/bt-detected-internal.csv")
+mres2 = mcl(Wa)
+@info "MCL, window contact counts" clusters=length(mres2.counts) sizes=sort(mres2.counts, rev=true)
 
-A2 = get_weighted_temporal_adj_matrix(NV, es, oni, 0, 100) 
-mres2 = mcl(A2)
-
-@info("MCL A2: # clusters ", length(mres2.counts))
-@info("Counts: ", mres2.counts)
-@info("Assignements: ", mres2.assignments)
-
-hres2 = hclust(A2)
-ha = cutree(hres2, k=2)
-
-@info("H assignments: ", ha)
-
-
+# hclust needs distances: pairs that met in more bins are closer.
+D = 1 ./ (1 .+ Wa)
+for i in axes(D, 1)
+	D[i, i] = 0.0
+end
+hres = hclust(D; linkage=:average)
+for k in (2, 5, 10)
+	a = cutree(hres; k=k)
+	@info "Average-linkage clusters" k sizes=sort([count(==(c), a) for c in 1:k], rev=true)
+end
