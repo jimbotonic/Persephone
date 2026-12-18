@@ -19,42 +19,18 @@
 
 using LightGraphs, SparseArrays
 
+@isdefined(ContactStream) || include(joinpath(@__DIR__, "..", "common", "contacts.jl"))
+
 const DATA_DIR = joinpath(@__DIR__, "data")
 const RAW_BT_CSV = joinpath(DATA_DIR, "bt_symmetric.csv")
 const FILTERED_BT_CSV = joinpath(DATA_DIR, "bt-detected-internal.csv")
 
-# One time bin is one 5-minute Bluetooth scan period.
-const BIN_SECONDS = 300
-
-"""
-    ContactStream
-
-Internal Bluetooth detections, grouped by 5-minute bin.
-
-- `raw_ids[v]` is the study ID of vertex `v` (vertices are numbered 1..n by first
-  appearance in the unfiltered internal detections, which is the numbering of the
-  2020 analysis).
-- Detections of bin `b` (0-based) are `src[k], dst[k], rssi[k]` for `k in bin_range(cs, b)`.
-- `n_bins` is the length of the observation window, including bins without any
-  retained detection.
-"""
-struct ContactStream
-	raw_ids::Vector{Int}
-	src::Vector{Int32}
-	dst::Vector{Int32}
-	rssi::Vector{Int16}
-	bin_start::Vector{Int}   # length n_bins + 1, offsets into src/dst/rssi
-	n_bins::Int
-end
-
-n_people(cs::ContactStream) = length(cs.raw_ids)
-n_contacts(cs::ContactStream) = length(cs.src)
-bin_range(cs::ContactStream, b::Integer) = cs.bin_start[b+1]:(cs.bin_start[b+2]-1)
-
 """
     load_contacts(; path=RAW_BT_CSV, rssi_min=nothing, cohort=:internal)
 
-Read the Bluetooth detections and return a `ContactStream`.
+Read the Bluetooth detections and return a `ContactStream`. Vertices are numbered
+1..n by first appearance in the unfiltered internal detections, which is the
+numbering of the 2020 analysis.
 
 `path` is either the raw file `bt_symmetric.csv` (timestamp,user_a,user_b,rssi) or
 the 2020 export `bt-detected-internal.csv` (s,t,time). The format is detected from
@@ -132,34 +108,4 @@ function load_contacts(; path::AbstractString=RAW_BT_CSV, rssi_min::Union{Nothin
 	src = Int32[oni[a] for a in as]
 	dst = Int32[oni[b] for b in bs]
 	return ContactStream(raw_ids, src, dst, rs, bin_start, n_bins)
-end
-
-"""
-    static_graph(cs; bins=0:cs.n_bins-1)
-
-Undirected graph of everyone who met at least once during `bins`, with all
-`n_people(cs)` vertices.
-"""
-function static_graph(cs::ContactStream; bins=0:(cs.n_bins-1))
-	g = SimpleGraph{UInt32}(n_people(cs))
-	for b in bins, k in bin_range(cs, b)
-		add_edge!(g, UInt32(cs.src[k]), UInt32(cs.dst[k]))
-	end
-	return g
-end
-
-"""
-    contact_matrix(cs; bins=0:cs.n_bins-1)
-
-Symmetric sparse matrix W, with W[u,v] the number of 5-minute bins in `bins` in which
-u and v detected each other.
-"""
-function contact_matrix(cs::ContactStream; bins=0:(cs.n_bins-1))
-	I = Int[]; J = Int[]
-	for b in bins, k in bin_range(cs, b)
-		u, v = cs.src[k], cs.dst[k]
-		push!(I, u, v); push!(J, v, u)
-	end
-	n = n_people(cs)
-	return sparse(I, J, ones(Float64, length(I)), n, n)
 end

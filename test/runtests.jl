@@ -9,7 +9,8 @@
 using Test, Random, LightGraphs, SparseArrays, LinearAlgebra
 
 include(joinpath(@__DIR__, "..", "copenhagen", "data.jl"))
-include(joinpath(@__DIR__, "..", "copenhagen", "seir.jl"))
+include(joinpath(@__DIR__, "..", "operation-outbreak", "data.jl"))
+include(joinpath(@__DIR__, "..", "common", "seir.jl"))
 
 "Contact stream from (bin, a, b) triples over `n_bins` bins, people 1..n."
 function toy_stream(n, n_bins, contacts)
@@ -80,6 +81,21 @@ end
 	@test_throws ErrorException SEIRParams(1, 0, 0.5)
 end
 
+@testset "SEIR: introductions during the study" begin
+	# 1 - 2 in contact in every bin; nobody infectious at bin 0, 1 arrives in bin 4.
+	cs = toy_stream(3, 20, [(b, 2, 1) for b in 0:19])
+	r = simulate(cs, SEIRParams(1, 3, 1.0), Int[]; rng=Xoshiro(1), introductions=[(1, 4)])
+	# 1: exposed in bin 4, infectious on bins 6-8; 2: exposed in bin 6
+	@test r.exposed_at == [4, 6, -1]
+	@test r.infector == Int32[0, 1, 0]
+	@test r.counts[1+4, :] == [3, 0, 0, 0]    # end of bin 3
+	@test r.counts[1+5, :] == [2, 1, 0, 0]    # end of bin 4
+	# an introduction of someone already infected changes nothing
+	r2 = simulate(cs, SEIRParams(1, 3, 1.0), [1]; rng=Xoshiro(1), introductions=[(1, 4)])
+	@test r2.exposed_at == [-1, 0, -1]
+	@test_throws ErrorException simulate(cs, SEIRParams(1, 3, 1.0), Int[]; rng=Xoshiro(1), introductions=[(1, 20)])
+end
+
 @testset "PageRank seed through Adjacently" begin
 	star = SimpleGraph{UInt32}(5)
 	for v in 2:5
@@ -130,4 +146,25 @@ if isfile(RAW_BT_CSV) && isfile(FILTERED_BT_CSV)
 	end
 else
 	@info "Copenhagen data files not found: dataset tests skipped"
+end
+
+if isfile(OO_HISTORIES_CSV)
+	@testset "Operation Outbreak dataset" begin
+		cs, log, t0 = load_operation_outbreak()
+		@test n_people(cs) == 617
+		@test n_contacts(cs) == 153_800
+		@test cs.n_bins == 4625
+		@test t0 % BIN_SECONDS == 0
+		@test all(cs.src .> cs.dst)                   # one orientation per pair
+		@test length(Set(zip(cs.src, cs.dst, searchsortedlast.(Ref(cs.bin_start), 1:n_contacts(cs))))) == n_contacts(cs)
+		inf = infected(log)
+		@test length(inf) == 335
+		@test count(log.index_case) == 11
+		@test count(>(0), log.infector) == 324
+		@test log.repeated == 51
+		@test all(log.time[log.infector[v]] <= log.time[v] for v in inf if log.infector[v] > 0)
+		@test all(log.bin[v] < cs.n_bins for v in inf)
+	end
+else
+	@info "Operation Outbreak data not found (run operation-outbreak/fetch-data.sh): tests skipped"
 end

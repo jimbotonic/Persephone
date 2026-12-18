@@ -54,7 +54,8 @@ Result of one run over `n_bins` bins.
 - `counts[b+1, :]` is (S, E, I, R) at the end of bin `b`; `counts[1, :]` is the state
   before bin 0. So there are n_bins+1 rows.
 - `exposed_at[v]` is the bin in which v was exposed (-1 for seeds and for people never
-  infected); `infector[v]` is the person whose detection infected v (0 if none).
+  infected); `infector[v]` is the person whose detection infected v (0 for seeds,
+  introductions and people never infected).
 """
 struct SEIRRun
 	counts::Matrix{Int}
@@ -67,16 +68,26 @@ end
 attack_size(r::SEIRRun) = sum(@view r.counts[end, 2:4])
 
 """
-    simulate(cs, prm, seeds; rng, n_bins=cs.n_bins)
+    simulate(cs, prm, seeds; rng, n_bins=cs.n_bins, introductions=[])
 
 Run the SEIR model on the contact stream `cs`, starting with the people `seeds`
 infectious at bin 0. Every random draw comes from `rng`.
+
+`introductions` lists `(person, bin)` pairs: each person still susceptible at the end
+of that bin is exposed from outside the network in that bin, then follows the same
+latent and infectious periods. Use it for index cases that arrive during the study.
 """
 function simulate(cs::ContactStream, prm::SEIRParams, seeds::AbstractVector{<:Integer};
-		rng::AbstractRNG, n_bins::Int=cs.n_bins)
+		rng::AbstractRNG, n_bins::Int=cs.n_bins,
+		introductions::AbstractVector{<:Tuple{Integer,Integer}}=Tuple{Int,Int}[])
 	n = n_people(cs)
 	n_bins <= cs.n_bins || error("n_bins exceeds the observation window ($(cs.n_bins))")
 	allunique(seeds) && all(1 .<= seeds .<= n) || error("invalid seeds")
+	all(1 <= v <= n && 0 <= b < n_bins for (v, b) in introductions) || error("invalid introductions")
+	arrivals = Dict{Int,Vector{Int}}()
+	for (v, b) in introductions
+		push!(get!(arrivals, b, Int[]), v)
+	end
 
 	status = fill(S, n)
 	infectious_from = zeros(Int, n)
@@ -121,6 +132,11 @@ function simulate(cs::ContactStream, prm::SEIRParams, seeds::AbstractVector{<:In
 				push!(newly, y)
 			end
 		end
+		for y in get(arrivals, b, Int[])
+			if status[y] == S && !(y in newly)
+				push!(newly, y)
+			end
+		end
 		for y in newly
 			status[y] = E
 			exposed_at[y] = b
@@ -138,15 +154,16 @@ end
 
 `n_runs` independent runs; run `i` uses `Xoshiro(seed + i - 1)`, so any single run
 can be replayed. Seeds are drawn uniformly from the cohort, unless `fixed_seeds`
-is given.
+is given (pass `fixed_seeds=Int[]` to start only from `introductions`).
 """
 function simulate_ensemble(cs::ContactStream, prm::SEIRParams, n_runs::Int; seed::Int=1,
-		seeds_per_run::Int=1, fixed_seeds=nothing, n_bins::Int=cs.n_bins)
+		seeds_per_run::Int=1, fixed_seeds=nothing, n_bins::Int=cs.n_bins,
+		introductions=Tuple{Int,Int}[])
 	runs = Vector{SEIRRun}(undef, n_runs)
 	for i in 1:n_runs
 		rng = Xoshiro(seed + i - 1)
 		s = fixed_seeds === nothing ? randperm(rng, n_people(cs))[1:seeds_per_run] : fixed_seeds
-		runs[i] = simulate(cs, prm, s; rng=rng, n_bins=n_bins)
+		runs[i] = simulate(cs, prm, s; rng=rng, n_bins=n_bins, introductions=introductions)
 	end
 	return runs
 end

@@ -26,7 +26,7 @@
 using LightGraphs, Plots, Printf, Statistics
 
 include(joinpath(@__DIR__, "data.jl"))
-include(joinpath(@__DIR__, "seir.jl"))
+include(joinpath(@__DIR__, "..", "common", "seir.jl"))
 
 ##########
 # parameters
